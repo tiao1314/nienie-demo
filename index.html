@@ -1,0 +1,453 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>nienie: photo look that spins (throwaway trial)</title>
+<style>
+  :root { --bg: #fbe9d3; --ink: #4a3b33; --soft: #8a7468; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.45 ui-rounded, "SF Pro Rounded", "PingFang SC", system-ui, sans-serif; }
+  header { padding: 20px 16px 6px; text-align: center; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--soft); }
+  .pick { display: flex; gap: 8px; justify-content: center; padding: 14px 16px 4px; flex-wrap: wrap; }
+  .pick button { border: 1.5px solid rgba(74,59,51,.25); background: rgba(255,255,255,.5); color: var(--ink);
+    border-radius: 99px; padding: 8px 16px; font: inherit; cursor: pointer; }
+  .pick button[aria-pressed="true"] { background: var(--ink); color: #fff7ee; border-color: var(--ink); }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; padding: 16px; max-width: 1200px; margin: 0 auto; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  section { background: rgba(255,255,255,.35); border-radius: 26px; padding: 14px; }
+  h2 { margin: 2px 6px 0; font-size: 17px; }
+  .hint { margin: 2px 6px 10px; color: var(--soft); font-size: 13.5px; }
+  .stage { position: relative; width: 100%; aspect-ratio: 1; border-radius: 18px; overflow: hidden; background: var(--bg); touch-action: none; }
+  .stage canvas { display: block; width: 100%; height: 100%; }
+  #a .stage { cursor: pointer; }
+  #d .stage { cursor: grab; }
+  #d .stage.drag { cursor: grabbing; }
+    .fresh { border: 1.5px solid rgba(74,59,51,.3); background: none; color: inherit; border-radius: 99px; padding: 1px 10px; font: inherit; cursor: pointer; }
+  .snd { display: block; margin: 0 auto 20px; border: 0; background: none; color: var(--soft); font: inherit; cursor: pointer; text-decoration: underline; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js" } }
+</script>
+</head>
+<body>
+<header>
+  <h1>The photo look, now spinning</h1>
+  <p>Left is the one you liked. Right is the same look, but it turns to any angle.</p>
+</header>
+<div class="pick" id="pick"></div>
+<main>
+  <section id="a">
+    <h2>1 · Squishable photo</h2>
+    <p class="hint">Press and hold on the item, drag while holding, then let go.</p>
+    <div class="stage"><canvas></canvas></div>
+  </section>
+  <section id="d">
+    <h2>2 · Squishable photo that spins</h2>
+    <p class="hint">Press and hold the item: wax cracks and flakes fall inside the bag; untouched spots keep their wax. Drag the empty space, or swipe quickly, to turn it any way. Double-click to face front. <button id="fresh" class="fresh">Fresh one</button></p>
+    <div class="stage"><canvas></canvas></div>
+  </section>
+</main>
+<button class="snd" id="snd">Sound: on</button>
+
+<script type="module">
+import * as THREE from 'three';
+
+// rect = where the item sits in the image: [left, top, right, bottom] as fractions.
+// shape = ellipsoid half-sizes used by the spinning 3D version.
+const ITEMS = [
+  { name: '香香菠萝包', file: 'bun.png',   rect: [0.21, 0.20, 0.79, 0.78], shape: [1, 0.98, 0.62] },
+  { name: '爆浆大芒果', file: 'mango.png', rect: [0.13, 0.255, 0.87, 0.77], shape: [1.15, 0.8, 0.6] },
+  { name: '芙芙小猪',   file: 'pig.png',   rect: [0.275, 0.31, 0.705, 0.665], shape: [1, 0.84, 0.84] },
+];
+let current = 0;
+
+/* ---------- sound: dry crackles ---------- */
+let ac = null, soundOn = true, noiseBuf = null;
+function audio() {
+  if (!ac) {
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.05, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 3);
+  }
+  if (ac.state === 'suspended') ac.resume();
+  return ac;
+}
+function click(delay = 0, vol = 1) {
+  if (!soundOn) return;
+  const a = audio(), t = a.currentTime + delay;
+  const src = a.createBufferSource(); src.buffer = noiseBuf;
+  src.playbackRate.value = 0.7 + Math.random() * 1.1;
+  const bp = a.createBiquadFilter(); bp.type = 'bandpass';
+  bp.frequency.value = 2200 + Math.random() * 4200; bp.Q.value = 1.2;
+  const g = a.createGain(); g.gain.value = (0.25 + Math.random() * 0.5) * vol;
+  src.connect(bp).connect(g).connect(a.destination); src.start(t);
+}
+function crackleBurst(n, spread, vol) { for (let i = 0; i < n; i++) click(Math.random() * spread, vol); }
+function squelch() {
+  if (!soundOn) return;
+  const a = audio(), t = a.currentTime;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(260, t + 0.16);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.22);
+  o.connect(g).connect(a.destination); o.start(t); o.stop(t + 0.25);
+}
+const sndBtn = document.getElementById('snd');
+sndBtn.onclick = () => { soundOn = !soundOn; sndBtn.textContent = 'Sound: ' + (soundOn ? 'on' : 'off'); };
+
+/* ---------- textures ---------- */
+const loader = new THREE.TextureLoader();
+const texA = [], texB = [];
+await Promise.all(ITEMS.map((it, i) => new Promise(res => loader.load(it.file, t => {
+  t.anisotropy = 8; texA[i] = t; t.colorSpace = THREE.NoColorSpace;
+  const t2 = t.clone(); t2.colorSpace = THREE.SRGBColorSpace; t2.needsUpdate = true; texB[i] = t2; res();
+}))));
+
+function cap(el, e) { try { el.setPointerCapture(e.pointerId); } catch (_) {} }
+function makeRenderer(canvas) {
+  const r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  r.setPixelRatio(Math.min(devicePixelRatio, 2));
+  return r;
+}
+function fit(r, cam, stage) {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  r.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix();
+}
+
+/* ================= 1 · squishable photo ================= */
+const A = (() => {
+  const stage = document.querySelector('#a .stage'), canvas = stage.querySelector('canvas');
+  const r = makeRenderer(canvas);
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 50); cam.position.z = 3.9;
+  const uniforms = {
+    uTex: { value: texA[0] }, uRect: { value: new THREE.Vector4() },
+    uPress: { value: new THREE.Vector2(0.5, 0.5) }, uAmt: { value: 0 },
+    uCrackC: { value: new THREE.Vector2(0.5, 0.5) }, uCrack: { value: 0 },
+    uLight: { value: new THREE.Vector3(-0.4, 0.6, 0.7).normalize() },
+  };
+  const mat = new THREE.ShaderMaterial({
+    uniforms, extensions: { derivatives: true },
+    vertexShader: `
+      uniform vec4 uRect; uniform vec2 uPress; uniform float uAmt;
+      varying vec2 vUv; varying vec3 vPos; varying float vMask;
+      void main(){
+        vUv = uv;
+        vec2 c = vec2((uRect.x+uRect.z)*.5, 1.-(uRect.y+uRect.w)*.5);
+        vec2 rad = vec2((uRect.z-uRect.x)*.5, (uRect.w-uRect.y)*.5);
+        float d = length((uv-c)/rad);
+        float dome = pow(max(0., 1.-d*d), .55) * .34;
+        float mask = smoothstep(1.08, .8, d);
+        float pd = distance(uv, uPress);
+        float g = exp(-pd*pd/(2.*.085*.085));
+        float ring = exp(-pow(pd-.2, 2.)/.006);
+        vec3 p = position;
+        p.z += dome - uAmt*(.30*g*mask) + uAmt*.07*ring*mask;
+        p.xy += (uv-uPress) * uAmt * .10 * ring * mask * 2.;
+        vMask = mask; vPos = p;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+      }`,
+    fragmentShader: `
+      uniform sampler2D uTex; uniform vec2 uPress, uCrackC; uniform float uAmt, uCrack; uniform vec3 uLight;
+      varying vec2 vUv; varying vec3 vPos; varying float vMask;
+      vec2 h2(vec2 p){ return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453); }
+      float edge(vec2 x){
+        vec2 n=floor(x), f=fract(x), mg, mr; float md=8.;
+        for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 g=vec2(float(i),float(j)); vec2 o=h2(n+g); vec2 r=g+o-f; float d=dot(r,r); if(d<md){md=d;mr=r;mg=g;} }
+        md=8.;
+        for(int j=-2;j<=2;j++) for(int i=-2;i<=2;i++){ vec2 g=mg+vec2(float(i),float(j)); vec2 o=h2(n+g); vec2 r=g+o-f; if(dot(mr-r,mr-r)>.00001) md=min(md, dot(.5*(mr+r), normalize(r-mr))); }
+        return md;
+      }
+      void main(){
+        float pd = distance(vUv, uPress);
+        float g = exp(-pd*pd/(2.*.11*.11));
+        vec2 uv = vUv - (vUv-uPress) * uAmt * .42 * g * vMask;
+        vec3 col = texture2D(uTex, uv).rgb;
+        vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+        float base = dot(vec3(0.,0.,1.), uLight);
+        float sh = 1. + .55*(dot(n,uLight)-base)*vMask;
+        col *= sh;
+        float sp = pow(max(dot(reflect(-uLight,n), vec3(0.,0.,1.)), 0.), 38.);
+        col += sp * .22 * vMask;
+        // crispy shell cracks, spreading from the press point
+        float cd = distance(vUv, uCrackC);
+        float R = .08 + .26*uCrack;
+        float e = edge(uv*26.) ;
+        float e2 = edge(uv*61.+7.);
+        float line = smoothstep(.055, .0, e) + .55*smoothstep(.05, .0, e2)*smoothstep(R*.6, 0., cd);
+        float vis = clamp(line,0.,1.) * smoothstep(R, R*.25, cd) * vMask * smoothstep(0.,.25,uCrack);
+        col = mix(col, col*.62, vis*.75);
+        col += vis * .16;
+        gl_FragColor = vec4(col, 1.);
+      }`,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2, 160, 160), mat);
+  const grp = new THREE.Group(); grp.add(mesh); scene.add(grp);
+
+  let down = false, amt = 0, vel = 0, tiltX = 0, tiltY = 0, tx = 0, ty = 0, crack = 0, lastUv = null;
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  function hit(e) {
+    const b = canvas.getBoundingClientRect();
+    ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1);
+    ray.setFromCamera(ndc, cam);
+    const h = ray.intersectObject(mesh)[0];
+    return h ? h.uv : null;
+  }
+  function onItem(uv) {
+    const [l, t, rr, bt] = ITEMS[current].rect;
+    const cx = (l + rr) / 2, cy = 1 - (t + bt) / 2;
+    return Math.hypot((uv.x - cx) / ((rr - l) / 2), (uv.y - cy) / ((bt - t) / 2)) < 1.02;
+  }
+  stage.addEventListener('pointerdown', e => {
+    const uv = hit(e); if (!uv || !onItem(uv)) return;
+    down = true; cap(stage, e);
+    uniforms.uPress.value.copy(uv); uniforms.uCrackC.value.copy(uv); lastUv = uv.clone();
+    crackleBurst(16, 0.28, 1); if (navigator.vibrate) navigator.vibrate(12);
+  });
+  stage.addEventListener('pointermove', e => {
+    const b = canvas.getBoundingClientRect();
+    tx = ((e.clientX - b.left) / b.width - 0.5); ty = ((e.clientY - b.top) / b.height - 0.5);
+    if (!down) return;
+    const uv = hit(e); if (!uv) return;
+    uniforms.uPress.value.lerp(uv, 0.5); uniforms.uCrackC.value.lerp(uv, 0.15);
+    const moved = lastUv.distanceTo(uv);
+    if (moved > 0.012) { crackleBurst(Math.min(6, 1 + Math.round(moved * 90)), 0.06, 0.8); lastUv.copy(uv); crack = Math.min(1, crack + 0.05); }
+  });
+  const up = () => { if (!down) return; down = false; squelch(); crackleBurst(4, 0.25, 0.4); };
+  stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+  stage.addEventListener('pointerleave', () => { tx = ty = 0; });
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    const target = down ? 1 : 0;
+    vel += ((target - amt) * 210 - vel * (down ? 26 : 11)) * dt; amt += vel * dt;
+    crack += ((down ? 1 : 0) - crack) * (down ? 2.2 : 0.55) * dt;
+    uniforms.uAmt.value = amt; uniforms.uCrack.value = Math.max(0, crack);
+    tiltX += (ty * 0.28 - tiltX) * 0.08; tiltY += (tx * 0.34 - tiltY) * 0.08;
+    grp.rotation.set(tiltX, tiltY, 0);
+    grp.position.y = Math.sin(now / 1500) * 0.012;
+    const s = 1 - amt * 0.02; grp.scale.set(1 + amt * 0.012, s, 1);
+    r.render(scene, cam);
+  }
+  function set(i) {
+    const [l, t, rr, bt] = ITEMS[i].rect;
+    uniforms.uTex.value = texA[i]; uniforms.uRect.value.set(l, t, rr, bt); crack = 0;
+  }
+  return { r, cam, stage, frame, set };
+})();
+
+/* ================= 2 · squishable photo that spins: front + back photo joined into a pillow ================= */
+// cut the item and its bag out of the cream background, so the outline is exactly the photo's outline
+function buildMask(img) {
+  const S = 256, c = document.createElement('canvas'); c.width = c.height = S;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0, S, S);
+  const d = x.getImageData(0, 0, S, S).data, bg = [d[8], d[9], d[10]];
+  const out = new Uint8Array(S * S).fill(1), stack = [];
+  const isBg = i => Math.max(Math.abs(d[i * 4] - bg[0]), Math.abs(d[i * 4 + 1] - bg[1]), Math.abs(d[i * 4 + 2] - bg[2])) < 20;
+  for (let k = 0; k < S; k++) stack.push(k, S * (S - 1) + k, k * S, k * S + S - 1);
+  while (stack.length) { const i = stack.pop(); if (!out[i] || !isBg(i)) continue; out[i] = 0;
+    const px = i % S; if (px > 0) stack.push(i - 1); if (px < S - 1) stack.push(i + 1); if (i >= S) stack.push(i - S); if (i < S * (S - 1)) stack.push(i + S); }
+  let x0 = S, x1 = 0, y0 = S, y1 = 0;
+  const m = document.createElement('canvas'); m.width = m.height = S; const mx = m.getContext('2d'); const id = mx.createImageData(S, S);
+  for (let i = 0; i < S * S; i++) { const v = out[i] * 255; id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = v; id.data[i * 4 + 3] = 255;
+    if (out[i]) { const px = i % S, py = (i / S) | 0; x0 = Math.min(x0, px); x1 = Math.max(x1, px); y0 = Math.min(y0, py); y1 = Math.max(y1, py); } }
+  mx.putImageData(id, 0, 0);
+  const f = document.createElement('canvas'); f.width = f.height = S; const fx = f.getContext('2d');
+  fx.filter = 'blur(2px)'; fx.drawImage(m, 0, 0); const sharp = fx.getImageData(0, 0, S, S);
+  fx.filter = 'blur(13px)'; fx.fillRect(0, 0, S, S); fx.drawImage(m, 0, 0); const wide = fx.getImageData(0, 0, S, S);
+  for (let i = 0; i < S * S; i++) sharp.data[i * 4 + 1] = wide.data[i * 4];
+  fx.filter = 'none'; fx.putImageData(sharp, 0, 0);
+  const t = new THREE.CanvasTexture(f); t.colorSpace = THREE.NoColorSpace;
+  return { tex: t, box: [x0 / S * 2 - 1, 1 - y1 / S * 2, x1 / S * 2 - 1, 1 - y0 / S * 2] };   // left, bottom, right, top in plane units
+}
+const masks = texA.map(t => buildMask(t.image));
+
+const D = (() => {
+  const stage = document.querySelector('#d .stage'), canvas = stage.querySelector('canvas');
+  const r = makeRenderer(canvas);
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(30, 1, 0.1, 50); cam.position.z = 4.4;
+  const grp = new THREE.Group(); scene.add(grp);
+  const geo = new THREE.PlaneGeometry(2, 2, 170, 170);
+  const worldL = new THREE.Vector3(-0.4, 0.6, 0.7).normalize();
+  let box = [-1, -1, 1, 1], itemC = [0, 0], itemR = [0.5, 0.5];
+
+  function makeFace(back) {
+    const dc = document.createElement('canvas'); dc.width = dc.height = 256;
+    const dx = dc.getContext('2d', { willReadFrequently: true });
+    const dmg = new THREE.CanvasTexture(dc); dmg.colorSpace = THREE.NoColorSpace;
+    const u = {
+      uTex: { value: texA[0] }, uMask: { value: masks[0].tex }, uDmg: { value: dmg }, uRect: { value: new THREE.Vector4() },
+      uPress: { value: new THREE.Vector2(0.5, 0.5) }, uAmt: { value: 0 }, uPush: { value: new THREE.Vector3(0.5, 0.5, 0) },
+      uLight: { value: new THREE.Vector3(0, 0, 1) }, uView: { value: new THREE.Vector3(0, 0, 1) },
+    };
+    const mat = new THREE.ShaderMaterial({
+      uniforms: u, extensions: { derivatives: true },
+      vertexShader: `
+        uniform sampler2D uMask; uniform vec4 uRect; uniform vec2 uPress; uniform float uAmt; uniform vec3 uPush;
+        varying vec2 vUv; varying vec3 vPos; varying float vMask;
+        void main(){
+          vUv = uv; vec4 m = texture2D(uMask, uv);
+          vec2 c = vec2((uRect.x+uRect.z)*.5, 1.-(uRect.y+uRect.w)*.5);
+          vec2 rad = vec2((uRect.z-uRect.x)*.5, (uRect.w-uRect.y)*.5);
+          float d = length((uv-c)/rad);
+          float dome = pow(max(0., 1.-d*d), .55) * .30;
+          float mask = smoothstep(1.08, .8, d);
+          float pillow = smoothstep(.12, .95, m.g) * .075;          // the bag: a thin sealed pillow
+          float pd = distance(uv, uPress);
+          float g = exp(-pd*pd/(2.*.085*.085));
+          float ring = exp(-pow(pd-.2, 2.)/.006);
+          float od = distance(uv, uPush.xy);                         // the other side being pressed pushes this side out a little
+          vec3 p = position;
+          p.z += pillow + dome - uAmt*(.27*g*mask) + uAmt*.07*ring*mask + uPush.z*.07*exp(-od*od/(2.*.16*.16))*mask;
+          p.xy += (uv-uPress) * uAmt * .20 * ring * mask;
+          vMask = mask; vPos = p;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+        }`,
+      fragmentShader: `
+        uniform sampler2D uTex, uMask, uDmg; uniform vec2 uPress; uniform float uAmt; uniform vec3 uLight, uView;
+        varying vec2 vUv; varying vec3 vPos; varying float vMask;
+        vec2 h2(vec2 p){ return fract(sin(vec2(dot(p,vec2(127.1,311.7)),dot(p,vec2(269.5,183.3))))*43758.5453); }
+        float edge(vec2 x, out float id){
+          vec2 n=floor(x), f=fract(x), mg, mr; float md=8.;
+          for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 g=vec2(float(i),float(j)); vec2 o=h2(n+g); vec2 r=g+o-f; float d=dot(r,r); if(d<md){md=d;mr=r;mg=g;} }
+          id = h2(n+mg).x; md=8.;
+          for(int j=-2;j<=2;j++) for(int i=-2;i<=2;i++){ vec2 g=mg+vec2(float(i),float(j)); vec2 o=h2(n+g); vec2 r=g+o-f; if(dot(mr-r,mr-r)>.00001) md=min(md, dot(.5*(mr+r), normalize(r-mr))); }
+          return md;
+        }
+        void main(){
+          if (texture2D(uMask, vUv).r < .5) discard;
+          float pd = distance(vUv, uPress);
+          float g = exp(-pd*pd/(2.*.11*.11));
+          vec2 uv = vUv - (vUv-uPress) * uAmt * .42 * g * vMask;
+          vec3 col = texture2D(uTex, uv).rgb;
+          vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));
+          float lit = dot(n, uLight) - dot(vec3(0.,0.,1.), uLight)*.75;
+          float sp = pow(max(dot(reflect(-uLight, n), uView), 0.), 38.);
+          float dmg = texture2D(uDmg, uv).r * vMask;
+          float id, id2; float e = edge(uv*30., id); float e2 = edge(uv*66.+7., id2);
+          vec3 bare = col*(1.02 + .5*lit) + sp*.34*vMask;                       // wax gone: wetter, glossier
+          vec3 wax = mix(col, vec3(.99,.97,.93), .20*vMask)*(1. + .42*lit) + sp*.10;   // wax still on: paler, matte
+          float hair = smoothstep(.07, 0., e)*smoothstep(.03,.22,dmg) + .6*smoothstep(.06, 0., e2)*smoothstep(.12,.35,dmg);
+          wax = mix(wax, wax*.6, clamp(hair,0.,1.)*.8);
+          float gone = max(step(.24 + id*.62, dmg), step(.2 + id2*.5, dmg)*step(.5, dmg)*step(.35+id*.5, dmg));
+          bare += smoothstep(.10, 0., e) * .2 * gone;
+          gl_FragColor = vec4(mix(wax, bare, gone), 1.);
+        }`,
+    });
+    const mesh = new THREE.Mesh(geo, mat); if (back) mesh.rotation.y = Math.PI; grp.add(mesh);
+    // flakes of wax, loose inside the bag on this side
+    const N = 260, fl = new THREE.InstancedMesh(new THREE.CircleGeometry(0.016, 5), new THREE.MeshBasicMaterial({ depthTest: false, transparent: true }), N);
+    fl.frustumCulled = false; fl.renderOrder = 5; mesh.add(fl);
+    const P = []; const dummy = new THREE.Object3D(), tint = new THREE.Color();
+    for (let i = 0; i < N; i++) { P.push({ on: false, x: 0, y: 0, vx: 0, vy: 0, a: 0, w: 0, s: 1 }); dummy.scale.setScalar(0); dummy.updateMatrix(); fl.setMatrixAt(i, dummy.matrix); }
+    let next = 0;
+    const f = { mesh, u, amt: 0, vel: 0, held: false, owe: 0,
+      clear() { dx.globalCompositeOperation = 'source-over'; dx.fillStyle = '#000'; dx.fillRect(0, 0, 256, 256); dmg.needsUpdate = true;
+        P.forEach((p, i) => { p.on = false; dummy.scale.setScalar(0); dummy.updateMatrix(); fl.setMatrixAt(i, dummy.matrix); }); fl.instanceMatrix.needsUpdate = true; },
+      paint(uv, a) { dx.globalCompositeOperation = 'lighter'; const X = uv.x * 256, Y = (1 - uv.y) * 256, g = dx.createRadialGradient(X, Y, 0, X, Y, 26);
+        g.addColorStop(0, `rgba(255,255,255,${a})`); g.addColorStop(.55, `rgba(255,255,255,${a * .55})`); g.addColorStop(1, 'rgba(255,255,255,0)');
+        dx.fillStyle = g; dx.fillRect(X - 26, Y - 26, 52, 52); dmg.needsUpdate = true; },
+      waxLeft(uv) { return 1 - dx.getImageData(Math.min(255, uv.x * 256 | 0), Math.min(255, (1 - uv.y) * 256 | 0), 1, 1).data[0] / 255; },
+      spawn(uv) { const p = P[next], i = next; next = (next + 1) % N; const a = Math.random() * 6.28, sp = 0.3 + Math.random() * 0.9;
+        p.x = uv.x * 2 - 1 + (Math.random() - .5) * .12; p.y = uv.y * 2 - 1 + (Math.random() - .5) * .12; p.vx = Math.cos(a) * sp; p.vy = Math.sin(a) * sp + .4;
+        p.a = a; p.w = (Math.random() - .5) * 16; p.s = .5 + Math.random() * 1.6; p.on = true;
+        const k = .9 + Math.random() * .1; tint.setRGB(.98 * k, .965 * k, .93 * k, THREE.SRGBColorSpace); fl.setColorAt(i, tint); fl.instanceColor.needsUpdate = true; },
+      step(dt, gx, gy, facing) {
+        fl.visible = facing; const bx0 = box[0] + .07, bx1 = box[2] - .07, by0 = box[1] + .07, by1 = box[3] - .07;
+        const cx = back ? -itemC[0] : itemC[0];
+        for (let i = 0; i < N; i++) { const p = P[i]; if (!p.on) continue;
+          p.vx += gx * dt; p.vy += gy * dt;
+          const ex = (p.x - cx) / (itemR[0] * .97), ey = (p.y - itemC[1]) / (itemR[1] * .97), k = Math.hypot(ex, ey);
+          if (k < 1) { p.vx += ex / (k + .05) * 9 * (1 - k * .6) * dt; p.vy += ey / (k + .05) * 9 * (1 - k * .6) * dt; }   // slides off the squishy
+          p.vx *= 1 - 2.2 * dt; p.vy *= 1 - 2.2 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+          if (p.x < bx0) { p.x = bx0; p.vx *= -.2; } if (p.x > bx1) { p.x = bx1; p.vx *= -.2; }
+          if (p.y < by0) { p.y = by0; p.vy *= -.2; p.vx *= .8; p.w *= .7; } if (p.y > by1) { p.y = by1; p.vy *= -.2; p.vx *= .8; p.w *= .7; }
+          p.a += p.w * dt * Math.min(1, Math.hypot(p.vx, p.vy) * 3);
+          dummy.position.set(p.x, p.y, .12); dummy.rotation.set(0, 0, p.a); dummy.scale.set(p.s, p.s * .7, 1); dummy.updateMatrix(); fl.setMatrixAt(i, dummy.matrix); }
+        fl.instanceMatrix.needsUpdate = true; },
+    };
+    return f;
+  }
+  const faces = [makeFace(false), makeFace(true)];
+
+  let ry = 0, rx = 0, vry = 0, vrx = 0, mode = null, px = 0, py = 0, t0 = 0, travel = 0, active = null;
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+  function hit(e) {
+    const b = canvas.getBoundingClientRect();
+    ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, -((e.clientY - b.top) / b.height) * 2 + 1);
+    ray.setFromCamera(ndc, cam);
+    for (const f of faces) { const h = ray.intersectObject(f.mesh)[0]; if (!h) continue;
+      const m = f.u.uRect.value, cx = (m.x + m.z) / 2, cy = 1 - (m.y + m.w) / 2;
+      if (Math.hypot((h.uv.x - cx) / ((m.z - m.x) / 2), (h.uv.y - cy) / ((m.w - m.y) / 2)) < 1.03) return { f, uv: h.uv.clone() }; }
+    return null;
+  }
+  stage.addEventListener('pointerdown', e => {
+    cap(stage, e); px = e.clientX; py = e.clientY; t0 = performance.now(); travel = 0; vry = vrx = 0;
+    const h = hit(e);
+    if (h) { mode = 'squish'; active = h.f; active.held = true; active.u.uPress.value.copy(h.uv); if (active.waxLeft(h.uv) > .15) crackleBurst(16, .28, 1); if (navigator.vibrate) navigator.vibrate(12); }
+    else { mode = 'spin'; stage.classList.add('drag'); }
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!mode) return;
+    const mx = e.clientX - px, my = e.clientY - py; px = e.clientX; py = e.clientY; travel += Math.hypot(mx, my);
+    if (mode === 'squish' && performance.now() - t0 < 170 && travel > 22) { mode = 'spin'; active.held = false; stage.classList.add('drag'); }
+    if (mode === 'spin') { ry += mx * 0.011; rx = Math.max(-1.45, Math.min(1.45, rx + my * 0.011)); vry = mx * 0.6; vrx = my * 0.6; return; }
+    const h = hit(e); if (h && h.f === active) active.u.uPress.value.lerp(h.uv, .5);
+  });
+  const up = () => { if (mode === 'squish') { active.held = false; squelch(); } mode = null; stage.classList.remove('drag'); };
+  stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+  stage.addEventListener('dblclick', () => { ry = Math.round(ry / Math.PI) * Math.PI; rx = 0; vry = vrx = 0; });
+
+  const q = new THREE.Quaternion(), down = new THREE.Vector3(), nrm = new THREE.Vector3();
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.033, (now - last) / 1000); last = now;
+    if (mode !== 'spin') { ry += vry * dt; rx = Math.max(-1.45, Math.min(1.45, rx + vrx * dt)); vry *= 1 - 3 * dt; vrx *= 1 - 3 * dt; }
+    grp.rotation.set(rx, ry, 0, 'YXZ'); grp.position.y = Math.sin(now / 1500) * 0.012; grp.updateMatrixWorld(true);
+    faces.forEach((f, i) => {
+      const o = faces[1 - i];
+      f.vel += (((f.held ? 1 : 0) - f.amt) * 210 - f.vel * (f.held ? 26 : 11)) * dt; f.amt += f.vel * dt; f.u.uAmt.value = f.amt;
+      f.u.uPush.value.set(1 - o.u.uPress.value.x, o.u.uPress.value.y, o.amt);
+      f.mesh.getWorldQuaternion(q); nrm.set(0, 0, 1).applyQuaternion(q); const facing = nrm.z > 0; q.invert();
+      f.u.uLight.value.copy(worldL).applyQuaternion(q); f.u.uView.value.set(0, 0, 1).applyQuaternion(q);
+      down.set(0, -1, 0).applyQuaternion(q);
+      if (f.held && f.amt > .35) { const left = f.waxLeft(f.u.uPress.value);
+        if (left > .04) { f.paint(f.u.uPress.value, .075 * dt * 60); f.owe += left * 55 * dt; while (f.owe >= 1) { f.spawn(f.u.uPress.value); f.owe -= 1; } if (Math.random() < .45) click(0, .5 + left * .5); } }
+      f.step(dt, down.x * 5.5, down.y * 5.5, facing);
+    });
+    r.render(scene, cam);
+  }
+  function set(i) {
+    const [l, t, rr, bt] = ITEMS[i].rect; box = masks[i].box;
+    itemC = [(l + rr) - 1, 1 - (t + bt)]; itemR = [rr - l, bt - t];
+    faces.forEach(f => { f.u.uTex.value = texA[i]; f.u.uMask.value = masks[i].tex; f.u.uRect.value.set(l, t, rr, bt); f.clear(); });
+  }
+  document.getElementById('fresh').onclick = () => faces.forEach(f => f.clear());
+  return { r, cam, stage, frame, set };
+})();
+
+/* ---------- item picker + page colour from the image corner ---------- */
+const pick = document.getElementById('pick');
+function select(i) {
+  current = i; A.set(i); D.set(i);
+  [...pick.children].forEach((b, k) => b.setAttribute('aria-pressed', k === i));
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const x = c.getContext('2d'); x.drawImage(texA[i].image, 0, 0, 24, 24, 0, 0, 4, 4);
+  const d = x.getImageData(0, 0, 1, 1).data;
+  document.documentElement.style.setProperty('--bg', `rgb(${d[0]},${d[1]},${d[2]})`);
+}
+ITEMS.forEach((it, i) => { const b = document.createElement('button'); b.textContent = it.name; b.onclick = () => select(i); pick.append(b); });
+select(0);
+
+function resize() { fit(A.r, A.cam, A.stage); fit(D.r, D.cam, D.stage); }
+addEventListener('resize', resize); resize();
+(function loop(now) { A.frame(now); D.frame(now); requestAnimationFrame(loop); })(performance.now());
+</script>
+</body>
+</html>
